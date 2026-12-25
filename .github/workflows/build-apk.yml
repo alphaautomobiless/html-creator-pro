@@ -1,0 +1,145 @@
+name: Build HTML Creator Pro APK
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Prepare Capacitor 8 Android project
+        run: |
+          mkdir -p www
+          cp index.html www/index.html
+          npm init -y
+          npm install @capacitor/core@8 @capacitor/cli@8 @capacitor/android@8
+          cat << 'EOF' > capacitor.config.json
+          {
+            "appId": "com.alphaautomobiless.htmlcreatorpro",
+            "appName": "HTML Creator Pro",
+            "webDir": "www",
+            "server": {
+              "url": "https://alphaautomobiless.github.io/html-creator-pro/",
+              "cleartext": false
+            }
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
+
+      - name: Enable native Downloads folder saving for HTML exports
+        run: |
+          cat << 'EOF' > android/app/src/main/java/com/alphaautomobiless/htmlcreatorpro/MainActivity.java
+          package com.alphaautomobiless.htmlcreatorpro;
+
+          import android.content.ContentValues;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Environment;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.URLUtil;
+          import android.webkit.WebView;
+          import android.widget.Toast;
+          import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.OutputStream;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  WebView webView = getBridge().getWebView();
+                  if (webView != null) {
+                      webView.addJavascriptInterface(new BlobSaver(), "AndroidBlobSaver");
+                      webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+                          String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                          if (fileName == null || fileName.isEmpty() || fileName.endsWith(".bin")) {
+                              fileName = "project.html";
+                          }
+                          String safeName = fileName.replace("'", "\\'");
+                          String safeMime = (mimeType != null ? mimeType : "text/html").replace("'", "\\'");
+                          if (url.startsWith("blob:") || url.startsWith("data:")) {
+                              String js = "(function(){"
+                                  + "fetch('" + url.replace("'", "\\'") + "')"
+                                  + ".then(function(r){return r.blob();})"
+                                  + ".then(function(b){"
+                                  + "  var rd=new FileReader();"
+                                  + "  rd.onloadend=function(){"
+                                  + "    var b64=rd.result.split(',')[1]||'';"
+                                  + "    window.AndroidBlobSaver.saveFile(b64,'" + safeName + "','" + safeMime + "');"
+                                  + "  };"
+                                  + "  rd.readAsDataURL(b);"
+                                  + "});"
+                                  + "})();";
+                              webView.evaluateJavascript(js, null);
+                          }
+                      });
+                  }
+              }
+
+              private class BlobSaver {
+                  @JavascriptInterface
+                  public void saveFile(String base64Data, String fileName, String mimeType) {
+                      try {
+                          byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              ContentValues values = new ContentValues();
+                              values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                              values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                              values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                              Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                              if (uri != null) {
+                                  try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+                                      if (out != null) out.write(bytes);
+                                  }
+                              }
+                          } else {
+                              File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                              if (!dir.exists()) dir.mkdirs();
+                              File file = new File(dir, fileName);
+                              try (FileOutputStream out = new FileOutputStream(file)) {
+                                  out.write(bytes);
+                              }
+                          }
+                          runOnUiThread(() -> Toast.makeText(MainActivity.this, "Saved to Downloads: " + fileName, Toast.LENGTH_LONG).show());
+                      } catch (Exception e) {
+                          runOnUiThread(() -> Toast.makeText(MainActivity.this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: HTML-Creator-Pro-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
