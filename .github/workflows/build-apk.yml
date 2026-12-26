@@ -15,7 +15,7 @@ jobs:
       - name: Checkout main
         uses: actions/checkout@v4
 
-      - name: Stage Web Assets & Stamp Version
+      - name: Stage Web Assets, Verify JS Syntax & Auto-Link OTA
         env:
           BUILD_VER: "1.0.${{ github.run_number }}"
         run: |
@@ -31,6 +31,61 @@ jobs:
             done
           fi
           echo "{\"version\":\"${BUILD_VER}\"}" > build-www/app-version.json
+          node << 'EOF'
+          const fs = require("fs");
+          const p = "build-www/index.html";
+          if (!fs.existsSync(p)) {
+            console.error("ERROR: index.html is missing!");
+            process.exit(1);
+          }
+          let html = fs.readFileSync(p, "utf8");
+          const lines = html.split("\n").length;
+          console.log(`index.html loaded: ${html.length.toLocaleString()} bytes, ${lines.toLocaleString()} lines`);
+
+          // Remove any misplaced ota-updater.js tags before injecting one clean tag at the bottom
+          html = html.replace(/<script\s+src=["']ota-updater\.js["'][^>]*><\/script>\s*/gi, "");
+
+          // Disable sw.js inside Capacitor APK so stale caches never block 1-click OTA updates
+          html = html.replace(
+            /if\s*\(\s*'serviceWorker'\s+in\s+navigator\s*&&\s*location\.protocol\.startsWith\(\s*'http'\s*\)\s*\)/g,
+            "if (!window.Capacitor && 'serviceWorker' in navigator && location.protocol.startsWith('http'))"
+          );
+
+          const lower = html.toLowerCase();
+          const bodyEnd = lower.lastIndexOf("</body>");
+          const htmlEnd = lower.lastIndexOf("</html>");
+          if (bodyEnd === -1 || htmlEnd === -1) {
+            console.error("ERROR: index.html is truncated (missing final </body> or </html>). Re-upload via Upload files.");
+            process.exit(1);
+          }
+
+          // Validate every inline <script> block with Node's JS parser
+          const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+          let m;
+          let checked = 0;
+          while ((m = scriptRe.exec(html)) !== null) {
+            const attrs = String(m[1] || "");
+            if (/\bsrc\s*=/i.test(attrs)) continue;
+            const body = String(m[2] || "").trim();
+            if (!body) continue;
+            try {
+              new Function(body);
+              checked++;
+              console.log(`Inline script #${checked} syntax verified OK (${body.length.toLocaleString()} chars)`);
+            } catch (err) {
+              console.error(`FATAL JS SYNTAX ERROR in inline script #${checked + 1}:`, err.message);
+              process.exit(1);
+            }
+          }
+          if (checked === 0) {
+            console.error("ERROR: No inline <script> block found inside index.html!");
+            process.exit(1);
+          }
+
+          html = html.slice(0, bodyEnd) + '\n<script src="ota-updater.js" defer></script>\n' + html.slice(bodyEnd);
+          fs.writeFileSync(p, html, "utf8");
+          console.log("Auto-linked ota-updater.js safely before final </body>");
+          EOF
 
       - name: Publish OTA Bundle & Web Files to gh-pages
         env:
@@ -93,7 +148,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Stage Web Assets & Stamp Version
+      - name: Stage Web Assets, Verify JS Syntax & Auto-Link OTA
         env:
           BUILD_VER: "1.0.${{ github.run_number }}"
         run: |
@@ -109,6 +164,50 @@ jobs:
             done
           fi
           echo "{\"version\":\"${BUILD_VER}\"}" > build-www/app-version.json
+          node << 'EOF'
+          const fs = require("fs");
+          const p = "build-www/index.html";
+          if (!fs.existsSync(p)) {
+            console.error("ERROR: index.html is missing!");
+            process.exit(1);
+          }
+          let html = fs.readFileSync(p, "utf8");
+          html = html.replace(/<script\s+src=["']ota-updater\.js["'][^>]*><\/script>\s*/gi, "");
+          html = html.replace(
+            /if\s*\(\s*'serviceWorker'\s+in\s+navigator\s*&&\s*location\.protocol\.startsWith\(\s*'http'\s*\)\s*\)/g,
+            "if (!window.Capacitor && 'serviceWorker' in navigator && location.protocol.startsWith('http'))"
+          );
+          const lower = html.toLowerCase();
+          const bodyEnd = lower.lastIndexOf("</body>");
+          const htmlEnd = lower.lastIndexOf("</html>");
+          if (bodyEnd === -1 || htmlEnd === -1) {
+            console.error("ERROR: index.html is truncated (missing final </body> or </html>).");
+            process.exit(1);
+          }
+          const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+          let m;
+          let checked = 0;
+          while ((m = scriptRe.exec(html)) !== null) {
+            const attrs = String(m[1] || "");
+            if (/\bsrc\s*=/i.test(attrs)) continue;
+            const body = String(m[2] || "").trim();
+            if (!body) continue;
+            try {
+              new Function(body);
+              checked++;
+            } catch (err) {
+              console.error(`FATAL JS SYNTAX ERROR in inline script #${checked + 1}:`, err.message);
+              process.exit(1);
+            }
+          }
+          if (checked === 0) {
+            console.error("ERROR: No inline <script> block found inside index.html!");
+            process.exit(1);
+          }
+          html = html.slice(0, bodyEnd) + '\n<script src="ota-updater.js" defer></script>\n' + html.slice(bodyEnd);
+          fs.writeFileSync(p, html, "utf8");
+          console.log(`Verified ${checked} inline script(s) & auto-linked ota-updater.js`);
+          EOF
 
       - name: Initialize Capacitor 8 & Capgo Updater
         run: |
