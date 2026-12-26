@@ -20439,11 +20439,13 @@ const lbl = pickedKey === 'auto' ? `Auto Key Rotation (${totalKeys} Keys)` : `Lo
       }
     })();
 
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+if (!window.Capacitor && 'serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     });
   }
 </script>
+
+<script src="ota-updater.js" defer></script>
 </body>
 </html>
