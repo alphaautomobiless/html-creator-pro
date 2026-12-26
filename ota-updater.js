@@ -1,7 +1,8 @@
 /* ==========================================================================
-   HTML Creator Pro — 1-Click GitHub OTA Updater (Capacitor 8 + Capgo)
+   HTML Creator Pro — 1-Click GitHub OTA Updater (Inside ⚙️ Settings)
    • Calls notifyAppReady() on boot to prevent automatic rollback
-   • Shows exact installed version + 1-click "Check for Update" card
+   • Embeds native dark App Version + Check for Update card inside Settings
+   • Shows a green badge dot on the ⚙️ Settings icon when an update is ready
    • Primary GitHub Pages + jsDelivr CDN mirror fallback + SHA-256 checksum
    ========================================================================== */
 
@@ -104,8 +105,20 @@
   function refreshUI() {
     const vEl = document.getElementById('hcp-ota-ver');
     if (vEl) vEl.textContent = 'Installed: v' + installedVer;
-    const dot = document.getElementById('hcp-ota-dot');
-    if (dot) dot.style.display = updateAvailableVer ? 'block' : 'none';
+
+    const gearDot = document.getElementById('hcp-ota-gear-dot');
+    if (gearDot) gearDot.style.display = updateAvailableVer ? 'block' : 'none';
+
+    const badge = document.getElementById('hcp-ota-badge');
+    if (badge) {
+      if (updateAvailableVer) {
+        badge.textContent = 'v' + updateAvailableVer + ' Ready';
+        badge.className = 'hcp-ota-badge ready';
+      } else {
+        badge.textContent = 'Up to Date';
+        badge.className = 'hcp-ota-badge';
+      }
+    }
   }
 
   async function checkForUpdate(isManual) {
@@ -191,107 +204,136 @@
   }
 
   function injectUI() {
-    if (document.getElementById('hcp-ota-styles')) return;
-    const style = document.createElement('style');
-    style.id = 'hcp-ota-styles';
-    style.textContent = `
-      #hcp-ota-fab {
-        position: fixed; left: 12px; bottom: 56px; z-index: 99990;
-        width: 40px; height: 40px; border-radius: 999px;
-        border: 1.5px solid rgba(167,139,250,.55);
-        background: rgba(15,23,42,.92); color: #e2e8f0;
-        font-size: 16px; display: flex; align-items: center; justify-content: center;
-        box-shadow: 0 6px 18px rgba(0,0,0,.38); cursor: pointer;
-      }
-      #hcp-ota-dot {
-        display: none; position: absolute; top: 2px; right: 2px;
-        width: 10px; height: 10px; border-radius: 999px;
-        background: #10b981; border: 2px solid #0f172a;
-      }
-      #hcp-ota-backdrop {
-        position: fixed; inset: 0; z-index: 99995;
-        background: rgba(2,6,23,.72); display: none;
-        align-items: center; justify-content: center; padding: 16px;
-      }
-      #hcp-ota-backdrop.open { display: flex; }
-      .hcp-ota-card {
-        width: 100%; max-width: 390px; background: #ffffff; color: #0f172a;
-        border-radius: 18px; padding: 16px; font-family: system-ui, -apple-system, sans-serif;
-        box-shadow: 0 20px 45px rgba(0,0,0,.45);
-      }
-      .hcp-ota-row {
-        display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      }
-      .hcp-ota-title { font-size: 16px; font-weight: 800; color: #0f172a; }
-      .hcp-ota-sub { font-size: 13px; color: #64748b; margin-top: 3px; font-weight: 600; }
-      .hcp-ota-btn {
-        border: none; background: #2563eb; color: #ffffff;
-        border-radius: 10px; padding: 10px 14px; font-size: 13px; font-weight: 800;
-        cursor: pointer; white-space: nowrap;
-      }
-      .hcp-ota-btn:disabled { opacity: .65; }
-      .hcp-ota-status {
-        margin-top: 12px; padding: 9px 11px; border-radius: 10px;
-        background: #f1f5f9; color: #334155; font-size: 12px; font-weight: 600;
-      }
-      .hcp-ota-close {
-        margin-top: 10px; width: 100%; border: 1.5px solid #cbd5e1;
-        background: #fff; color: #334155; border-radius: 10px;
-        padding: 9px; font-size: 13px; font-weight: 700; cursor: pointer;
-      }
-      .hcp-ota-toast {
-        position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
-        z-index: 99999; max-width: 90vw; padding: 10px 16px; border-radius: 12px;
-        font-family: system-ui, sans-serif; font-size: 13px; font-weight: 700;
-        color: #fff; background: #0f172a; box-shadow: 0 10px 25px rgba(0,0,0,.35);
-        transition: opacity .25s ease; pointer-events: none; opacity: 0; text-align: center;
-      }
-      .hcp-ota-toast.success { background: #065f46; }
-      .hcp-ota-toast.error { background: #991b1b; }
-    `;
-    document.head.appendChild(style);
+    // Clean up any legacy floating button/modal if present
+    const oldFab = document.getElementById('hcp-ota-fab');
+    if (oldFab) oldFab.remove();
+    const oldBackdrop = document.getElementById('hcp-ota-backdrop');
+    if (oldBackdrop) oldBackdrop.remove();
 
-    const fab = document.createElement('button');
-    fab.id = 'hcp-ota-fab';
-    fab.type = 'button';
-    fab.title = 'App Version & Updates';
-    fab.innerHTML = '🔄<span id="hcp-ota-dot"></span>';
-    fab.onclick = openModal;
-    document.body.appendChild(fab);
+    if (!document.getElementById('hcp-ota-styles')) {
+      const style = document.createElement('style');
+      style.id = 'hcp-ota-styles';
+      style.textContent = `
+        #btn-open-settings { position: relative; }
+        #hcp-ota-gear-dot {
+          display: none; position: absolute; top: 5px; right: 5px;
+          width: 9px; height: 9px; border-radius: 999px;
+          background: #22c55e; border: 2px solid #1b1b22;
+          pointer-events: none;
+        }
+        .hcp-ota-settings-card {
+          background: #14141d;
+          border: 1px solid #3b3b4a;
+          border-radius: 14px;
+          padding: 13px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          margin-top: 4px;
+        }
+        .hcp-ota-row {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .hcp-ota-title-line {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+          flex-wrap: wrap;
+        }
+        .hcp-ota-title { font-size: 14.5px; font-weight: 800; color: #f2f2f7; }
+        .hcp-ota-sub { font-size: 12.5px; color: #a1a1b5; margin-top: 3px; font-weight: 600; }
+        .hcp-ota-badge {
+          font-size: 10.5px; font-weight: 700; padding: 2px 8px;
+          border-radius: 999px; background: #24242e;
+          border: 1px solid #3b3b4a; color: #a1a1b5;
+        }
+        .hcp-ota-badge.ready {
+          background: rgba(34, 197, 94, 0.16);
+          border-color: rgba(34, 197, 94, 0.45);
+          color: #86efac;
+        }
+        .hcp-ota-btn {
+          border: none; background: #2563eb; color: #ffffff;
+          border-radius: 10px; padding: 10px 13px; font-size: 12.5px; font-weight: 800;
+          cursor: pointer; white-space: nowrap; flex-shrink: 0;
+        }
+        .hcp-ota-btn:active { transform: scale(0.97); }
+        .hcp-ota-btn:disabled { opacity: .65; }
+        .hcp-ota-status {
+          padding: 8px 10px; border-radius: 9px;
+          background: #1b1b22; border: 1px solid #2b2b36;
+          color: #a1a1b5; font-size: 12px; font-weight: 600;
+        }
+        .hcp-ota-toast {
+          position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+          z-index: 99999; max-width: 90vw; padding: 10px 16px; border-radius: 12px;
+          font-family: system-ui, sans-serif; font-size: 13px; font-weight: 700;
+          color: #fff; background: #0f172a; border: 1px solid #3b3b4a;
+          box-shadow: 0 10px 25px rgba(0,0,0,.45);
+          transition: opacity .25s ease; pointer-events: none; opacity: 0; text-align: center;
+        }
+        .hcp-ota-toast.success { background: #065f46; border-color: #22c55e; }
+        .hcp-ota-toast.error { background: #991b1b; border-color: #ef4444; }
+      `;
+      document.head.appendChild(style);
+    }
 
-    const backdrop = document.createElement('div');
-    backdrop.id = 'hcp-ota-backdrop';
-    backdrop.innerHTML = `
-      <div class="hcp-ota-card">
-        <div class="hcp-ota-row">
-          <div>
-            <div class="hcp-ota-title">📱 App Version</div>
-            <div id="hcp-ota-ver" class="hcp-ota-sub">Installed: v${installedVer}</div>
+    // Add subtle green update indicator dot to the top-right ⚙️ Settings button
+    const settingsBtn = document.getElementById('btn-open-settings');
+    if (settingsBtn && !document.getElementById('hcp-ota-gear-dot')) {
+      const dot = document.createElement('span');
+      dot.id = 'hcp-ota-gear-dot';
+      settingsBtn.appendChild(dot);
+      settingsBtn.addEventListener('click', () => {
+        detectInstalledVersion();
+      });
+    }
+
+    // Embed the App Version + Check for Update card inside ⚙️ Settings modal
+    if (!document.getElementById('hcp-ota-settings-card')) {
+      const settingsBody =
+        document.querySelector('#modal-settings .settings-body') ||
+        document.querySelector('#modal-settings .modal-body');
+
+      if (settingsBody) {
+        const divider = document.createElement('div');
+        divider.className = 'dropdown-divider';
+        settingsBody.appendChild(divider);
+
+        const card = document.createElement('div');
+        card.id = 'hcp-ota-settings-card';
+        card.className = 'hcp-ota-settings-card';
+        card.innerHTML = `
+          <div class="hcp-ota-row">
+            <div style="min-width:0;">
+              <div class="hcp-ota-title-line">
+                <span class="hcp-ota-title">📱 App Version</span>
+                <span id="hcp-ota-badge" class="hcp-ota-badge">Up to Date</span>
+              </div>
+              <div id="hcp-ota-ver" class="hcp-ota-sub">Installed: v${installedVer}</div>
+            </div>
+            <button id="hcp-ota-check-btn" type="button" class="hcp-ota-btn">🔄 Check for Update</button>
           </div>
-          <button id="hcp-ota-check-btn" type="button" class="hcp-ota-btn">🔄 Check for Update</button>
-        </div>
-        <div id="hcp-ota-status" class="hcp-ota-status">${APP_NAME} — Tap to pull latest GitHub edits.</div>
-        <button id="hcp-ota-close-btn" type="button" class="hcp-ota-close">Close</button>
-      </div>
-    `;
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) closeModal();
-    });
-    document.body.appendChild(backdrop);
+          <div id="hcp-ota-status" class="hcp-ota-status">${APP_NAME} — Pull latest GitHub edits in 1 tap.</div>
+        `;
+        settingsBody.appendChild(card);
 
-    document.getElementById('hcp-ota-check-btn').onclick = () => checkForUpdate(true);
-    document.getElementById('hcp-ota-close-btn').onclick = closeModal;
+        document.getElementById('hcp-ota-check-btn').addEventListener('click', () => checkForUpdate(true));
+      }
+    }
   }
 
-  function openModal() {
-    const el = document.getElementById('hcp-ota-backdrop');
-    if (el) el.classList.add('open');
+  function openInSettings() {
+    const modal = document.getElementById('modal-settings');
+    if (modal) modal.classList.remove('hidden');
     refreshUI();
-  }
-
-  function closeModal() {
-    const el = document.getElementById('hcp-ota-backdrop');
-    if (el) el.classList.remove('open');
+    setTimeout(() => {
+      const card = document.getElementById('hcp-ota-settings-card');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }, 80);
   }
 
   async function boot() {
@@ -306,9 +348,9 @@
     const CapApp = getPlugins().App;
     if (CapApp && typeof CapApp.addListener === 'function') {
       CapApp.addListener('backButton', ({ canGoBack }) => {
-        const bd = document.getElementById('hcp-ota-backdrop');
-        if (bd && bd.classList.contains('open')) {
-          closeModal();
+        const settingsModal = document.getElementById('modal-settings');
+        if (settingsModal && !settingsModal.classList.contains('hidden')) {
+          settingsModal.classList.add('hidden');
           return;
         }
         if (canGoBack) window.history.back();
@@ -316,11 +358,11 @@
       });
     }
 
-    // Quietly check in background 3 seconds after launch (lights green dot if update exists)
+    // Quietly check in background 3 seconds after launch (lights green dot on ⚙️ if update exists)
     setTimeout(() => checkForUpdate(false), 3000);
   }
 
-  window.HtmlProUpdater = { check: () => checkForUpdate(true), open: openModal, close: closeModal };
+  window.HtmlProUpdater = { check: () => checkForUpdate(true), open: openInSettings };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);
