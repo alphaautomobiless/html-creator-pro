@@ -5,6 +5,9 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/build-apk.yml'
+      - '*.png'
+      - '*.jpg'
+      - '*.jpeg'
   workflow_dispatch:
 
 jobs:
@@ -44,6 +47,52 @@ jobs:
           EOF
           npx cap add android
           npx cap sync android
+
+      - name: Apply custom APK icon and black splash screen
+        run: |
+          ICON_SRC=""
+          for f in icon.png icon.jpg icon.jpeg *.png *.jpg *.jpeg; do
+            if [ -f "$f" ]; then
+              ICON_SRC="$f"
+              break
+            fi
+          done
+
+          if [ -n "$ICON_SRC" ]; then
+            echo "Using icon file: $ICON_SRC"
+            if ! command -v convert >/dev/null 2>&1; then
+              sudo apt-get update && sudo apt-get install -y imagemagick
+            fi
+
+            W=$(identify -format "%w" "${ICON_SRC}[0]")
+            H=$(identify -format "%h" "${ICON_SRC}[0]")
+            WM1=$((W - 1))
+            HM1=$((H - 1))
+
+            convert "${ICON_SRC}[0]" -background black -alpha remove -alpha off \
+              -fuzz 25% -fill black \
+              -draw "color 0,0 floodfill" \
+              -draw "color ${WM1},0 floodfill" \
+              -draw "color 0,${HM1} floodfill" \
+              -draw "color ${WM1},${HM1} floodfill" \
+              /tmp/icon-clean.png
+
+            mkdir -p assets
+            convert /tmp/icon-clean.png -resize 1024x1024 -gravity center -background black -extent 1024x1024 assets/icon-only.png
+            convert /tmp/icon-clean.png -resize 720x720 -gravity center -background black -extent 1024x1024 assets/icon-foreground.png
+            convert -size 1024x1024 xc:#000000 assets/icon-background.png
+            convert /tmp/icon-clean.png -resize 900x900 -gravity center -background black -extent 2732x2732 assets/splash.png
+            cp assets/splash.png assets/splash-dark.png
+
+            npm install --save-dev @capacitor/assets@4
+            npx capacitor-assets generate --android \
+              --iconBackgroundColor '#000000' \
+              --iconBackgroundColorDark '#000000' \
+              --splashBackgroundColor '#000000' \
+              --splashBackgroundColorDark '#000000'
+          else
+            echo "No icon file found in repo root; keeping default icon."
+          fi
 
       - name: Enable native Downloads folder saving for HTML exports
         run: |
