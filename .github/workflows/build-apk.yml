@@ -25,7 +25,7 @@ jobs:
           else
             for item in *; do
               case "$item" in
-                build-www|gh-pages-dir|android|assets|resources|node_modules|ota|icon.png|icon.jpg|icon.jpeg|package.json|package-lock.json|capacitor.config.json) continue ;;
+                build-www|gh-pages-dir|android|assets|resources|node_modules|ota|icon.png|icon.jpg|icon.jpeg|Icon.png|Icon.jpg|package.json|package-lock.json|capacitor.config.json) continue ;;
                 *) cp -r "$item" build-www/ ;;
               esac
             done
@@ -127,7 +127,7 @@ jobs:
           else
             for item in *; do
               case "$item" in
-                build-www|gh-pages-dir|android|assets|resources|node_modules|ota|icon.png|icon.jpg|icon.jpeg|package.json|package-lock.json|capacitor.config.json) continue ;;
+                build-www|gh-pages-dir|android|assets|resources|node_modules|ota|icon.png|icon.jpg|icon.jpeg|Icon.png|Icon.jpg|package.json|package-lock.json|capacitor.config.json) continue ;;
                 *) cp -r "$item" build-www/ ;;
               esac
             done
@@ -147,7 +147,7 @@ jobs:
           fs.writeFileSync(p, html, "utf8");
           EOF
 
-      - name: Initialize Capacitor 8, Filesystem, Share & Custom App Icon
+      - name: Initialize Capacitor 8 & Native Plugins
         run: |
           node -e '
             const fs = require("fs");
@@ -172,36 +172,107 @@ jobs:
           '
           npm init -y
           npm install @capacitor/core@^8.0.0 @capacitor/cli@^8.0.0 @capacitor/android@^8.0.0 @capacitor/app@^8.0.0 @capacitor/filesystem@^8.0.0 @capacitor/share@^8.0.0 @capgo/capacitor-updater@^8
-          npm install --save-dev @capacitor/assets sharp
+          npm install --save-dev sharp
           npx cap add android
+          npx cap sync android
+
+      - name: Apply Custom Android App Icon & Splash Directly
+        run: |
           node << 'EOF'
           const fs = require("fs");
+          const path = require("path");
           const sharp = require("sharp");
-          const src = ["icon.png", "icon.jpg", "icon.jpeg"].find((f) => fs.existsSync(f));
-          if (!src) {
-            console.log("No icon.png/icon.jpg found — using default icon.");
-            process.exit(0);
+
+          const imgExt = /\.(png|jpe?g|webp)$/i;
+          const scanDir = (dir) => {
+            if (!fs.existsSync(dir)) return [];
+            return fs.readdirSync(dir)
+              .filter((f) => imgExt.test(f) && !/^splash/i.test(f))
+              .map((f) => path.join(dir, f));
+          };
+          const candidates = [...scanDir("."), ...scanDir("assets"), ...scanDir("www")];
+          const preferred = candidates.find((p) => /^icon\./i.test(path.basename(p)))
+            || candidates.find((p) => /icon|logo/i.test(path.basename(p)))
+            || candidates[0];
+
+          if (!preferred) {
+            console.error("ERROR: No icon image (.png/.jpg/.webp) found in repo! Upload your app icon to the root folder and re-run.");
+            process.exit(1);
           }
-          const bg = { r: 0, g: 0, b: 0, alpha: 1 };
+          console.log("Using custom app icon:", preferred);
+
+          const BG_HEX = "#000000";
+          const BG_RGB = { r: 0, g: 0, b: 0, alpha: 1 };
+          const RES_DIR = "android/app/src/main/res";
+
           (async () => {
-            fs.mkdirSync("assets", { recursive: true });
-            await sharp(src).resize(1024, 1024, { fit: "cover" }).png().toFile("assets/icon-only.png");
-            const fgLogo = await sharp(src).resize(740, 740, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
-            await sharp({ create: { width: 1024, height: 1024, channels: 4, background: bg } })
-              .composite([{ input: fgLogo, gravity: "center" }]).png().toFile("assets/icon-foreground.png");
-            await sharp({ create: { width: 1024, height: 1024, channels: 4, background: bg } })
-              .png().toFile("assets/icon-background.png");
-            const splashLogo = await sharp(src).resize(640, 640, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
-            await sharp({ create: { width: 2732, height: 2732, channels: 4, background: bg } })
-              .composite([{ input: splashLogo, gravity: "center" }]).png().toFile("assets/splash.png");
-            fs.copyFileSync("assets/splash.png", "assets/splash-dark.png");
-            console.log("Prepared custom Android icon & splash from", src);
-          })();
+            const rawSquare = await sharp(preferred).resize(1024, 1024, { fit: "cover" }).ensureAlpha().png().toBuffer();
+            const maskSvg = Buffer.from('<svg width="1024" height="1024"><rect x="34" y="34" width="956" height="956" rx="220" ry="220" fill="#ffffff"/></svg>');
+            const cleanLogo = await sharp(rawSquare).composite([{ input: maskSvg, blend: "dest-in" }]).png().toBuffer();
+
+            const masterFull = await sharp({ create: { width: 1024, height: 1024, channels: 4, background: BG_RGB } })
+              .composite([{ input: await sharp(cleanLogo).resize(940, 940, { fit: "contain" }).png().toBuffer(), gravity: "center" }])
+              .png().toBuffer();
+
+            const masterFg = await sharp({ create: { width: 1024, height: 1024, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+              .composite([{ input: await sharp(cleanLogo).resize(740, 740, { fit: "contain" }).png().toBuffer(), gravity: "center" }])
+              .png().toBuffer();
+
+            const masterBg = await sharp({ create: { width: 1024, height: 1024, channels: 4, background: BG_RGB } }).png().toBuffer();
+
+            const densities = [
+              { dir: "mipmap-mdpi", legacy: 48, adaptive: 108 },
+              { dir: "mipmap-hdpi", legacy: 72, adaptive: 162 },
+              { dir: "mipmap-xhdpi", legacy: 96, adaptive: 216 },
+              { dir: "mipmap-xxhdpi", legacy: 144, adaptive: 324 },
+              { dir: "mipmap-xxxhdpi", legacy: 192, adaptive: 432 }
+            ];
+
+            for (const d of densities) {
+              const outDir = path.join(RES_DIR, d.dir);
+              fs.mkdirSync(outDir, { recursive: true });
+              await sharp(masterFull).resize(d.legacy, d.legacy).png().toFile(path.join(outDir, "ic_launcher.png"));
+              await sharp(masterFull).resize(d.legacy, d.legacy).png().toFile(path.join(outDir, "ic_launcher_round.png"));
+              await sharp(masterFg).resize(d.adaptive, d.adaptive).png().toFile(path.join(outDir, "ic_launcher_foreground.png"));
+              await sharp(masterBg).resize(d.adaptive, d.adaptive).png().toFile(path.join(outDir, "ic_launcher_background.png"));
+            }
+
+            const anyDpiDir = path.join(RES_DIR, "mipmap-anydpi-v26");
+            fs.mkdirSync(anyDpiDir, { recursive: true });
+            const adaptiveXml = [
+              '<?xml version="1.0" encoding="utf-8"?>',
+              '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">',
+              '    <background android:drawable="@mipmap/ic_launcher_background"/>',
+              '    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>',
+              '</adaptive-icon>'
+            ].join("\n");
+            fs.writeFileSync(path.join(anyDpiDir, "ic_launcher.xml"), adaptiveXml, "utf8");
+            fs.writeFileSync(path.join(anyDpiDir, "ic_launcher_round.xml"), adaptiveXml, "utf8");
+
+            const bgColorXml = path.join(RES_DIR, "values", "ic_launcher_background.xml");
+            if (fs.existsSync(bgColorXml)) {
+              fs.writeFileSync(bgColorXml, `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">${BG_HEX}</color>\n</resources>\n`, "utf8");
+            }
+
+            for (const entry of fs.readdirSync(RES_DIR)) {
+              const splashPath = path.join(RES_DIR, entry, "splash.png");
+              if (fs.existsSync(splashPath)) {
+                const meta = await sharp(splashPath).metadata();
+                const w = meta.width || 1200;
+                const h = meta.height || 1200;
+                const logoSz = Math.round(Math.min(w, h) * 0.36);
+                await sharp({ create: { width: w, height: h, channels: 4, background: BG_RGB } })
+                  .composite([{ input: await sharp(cleanLogo).resize(logoSz, logoSz, { fit: "contain" }).png().toBuffer(), gravity: "center" }])
+                  .png().toFile(splashPath);
+              }
+            }
+
+            console.log("SUCCESS: Applied custom Android icon & splash from", preferred);
+          })().catch((err) => {
+            console.error("FATAL ICON ERROR:", err);
+            process.exit(1);
+          });
           EOF
-          if [ -f "assets/icon-only.png" ]; then
-            npx @capacitor/assets generate --android --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000' --splashBackgroundColor '#000000' --splashBackgroundColorDark '#000000'
-          fi
-          npx cap sync android
 
       - name: Build Android APK (Signed Release if Secrets Set, Else Debug)
         env:
