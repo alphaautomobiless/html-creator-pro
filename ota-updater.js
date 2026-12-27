@@ -1,9 +1,10 @@
 /* ==========================================================================
-   HTML Creator Pro — 1-Click GitHub OTA Updater (Inside ⚙️ Settings)
-   • Calls notifyAppReady() on boot to prevent automatic rollback
-   • Embeds native dark App Version + Check for Update card inside Settings
-   • Shows a green badge dot on the ⚙️ Settings icon when an update is ready
-   • Primary GitHub Pages + jsDelivr CDN mirror fallback + SHA-256 checksum
+   HTML Creator Pro — 1-Click GitHub OTA Updater + Native Android File Export
+   • Embeds App Version + Check for Update card inside ⚙️ Settings
+   • Intercepts Save HTML / Export Raw Tab / sw.js / JSON Backup in Capacitor
+     and writes directly to Documents/HTML_Creator_Pro/<filename>
+   • Polyfills navigator.share({ files }) so Folder Picker & Share Sheet open
+     Android's native chooser (ES File Explorer -> Save to any folder)
    ========================================================================== */
 
 (function () {
@@ -19,8 +20,7 @@
   }
 
   function getUpdater() {
-    const p = getPlugins();
-    return p.CapacitorUpdater || null;
+    return getPlugins().CapacitorUpdater || null;
   }
 
   function isNewer(remoteVer, localVer) {
@@ -39,6 +39,198 @@
   let installedVer = FALLBACK_VER;
   let updateAvailableVer = '';
   let isChecking = false;
+
+  function showToast(msg, type) {
+    let el = document.getElementById('hcp-ota-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'hcp-ota-toast';
+      document.body.appendChild(el);
+    }
+    el.className = 'hcp-ota-toast ' + (type || 'info');
+    el.textContent = msg;
+    el.style.opacity = '1';
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.style.opacity = '0'; }, 4200);
+  }
+
+  /* ---------------- NATIVE ANDROID FILE SAVE & FOLDER CHOOSER BRIDGE ---------------- */
+
+  const blobRegistry = new Map();
+  const origCreateObjectURL = URL.createObjectURL.bind(URL);
+  const origRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+
+  URL.createObjectURL = function (obj) {
+    const url = origCreateObjectURL(obj);
+    if (obj instanceof Blob) blobRegistry.set(url, obj);
+    return url;
+  };
+
+  URL.revokeObjectURL = function (url) {
+    setTimeout(() => {
+      blobRegistry.delete(url);
+      try { origRevokeObjectURL(url); } catch (_) {}
+    }, 6000);
+  };
+
+  function cleanFileName(name) {
+    return String(name || 'export.html')
+      .trim()
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_') || 'export.html';
+  }
+
+  async function shareNativeFile(filename, textContent) {
+    const { Filesystem, Share } = getPlugins();
+    if (!Filesystem || !Share) return false;
+    const safeName = cleanFileName(filename);
+    const written = await Filesystem.writeFile({
+      path: 'exports/' + safeName,
+      data: String(textContent || ''),
+      directory: 'CACHE',
+      encoding: 'utf8',
+      recursive: true
+    });
+    try {
+      await Share.share({
+        title: safeName,
+        files: [written.uri],
+        dialogTitle: 'Save ' + safeName + ' to Folder'
+      });
+      return true;
+    } catch (err) {
+      const m = String((err && err.message) || err || '');
+      if (/cancel/i.test(m)) {
+        const ae = new Error('Share canceled');
+        ae.name = 'AbortError';
+        throw ae;
+      }
+      throw err;
+    }
+  }
+
+  async function saveNativeFileToDocuments(filename, textContent) {
+    const { Filesystem, Share } = getPlugins();
+    if (!Filesystem) return false;
+    const safeName = cleanFileName(filename);
+    const relPath = 'HTML_Creator_Pro/' + safeName;
+
+    try {
+      await Filesystem.writeFile({
+        path: relPath,
+        data: String(textContent || ''),
+        directory: 'DOCUMENTS',
+        encoding: 'utf8',
+        recursive: true
+      });
+      showToast('✅ Saved in File Manager → Documents/' + relPath, 'success');
+      return true;
+    } catch (err1) {
+      // Fallback if Android scoped storage blocks overwriting an external file
+      const stamped = safeName.replace(/(\.[^.]+)$/, '_' + String(Date.now()).slice(-4) + '$1');
+      try {
+        await Filesystem.writeFile({
+          path: 'HTML_Creator_Pro/' + stamped,
+          data: String(textContent || ''),
+          directory: 'DOCUMENTS',
+          encoding: 'utf8',
+          recursive: true
+        });
+        showToast('✅ Saved in Documents/HTML_Creator_Pro/' + stamped, 'success');
+        return true;
+      } catch (_) {
+        if (Share) {
+          showToast('Opening Save/Share sheet for ' + safeName + '...', 'info');
+          return shareNativeFile(safeName, textContent);
+        }
+        showToast('❌ Could not save file: ' + ((err1 && err1.message) || 'Storage error'), 'error');
+        return false;
+      }
+    }
+  }
+
+  function installNativeFileBridge() {
+    const { Filesystem, Share } = getPlugins();
+    if (!Filesystem) return;
+
+    // 1. Intercept all <a download href="blob:..."> exports (Save HTML File, Raw Tab, sw.js, JSON Backup)
+    if (!HTMLAnchorElement.prototype._hcpNativeDownloadPatched) {
+      HTMLAnchorElement.prototype._hcpNativeDownloadPatched = true;
+      const origClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        const dlName = this.getAttribute('download') || this.download || '';
+        const href = this.getAttribute('href') || this.href || '';
+        if (dlName && href.startsWith('blob:')) {
+          const blob = blobRegistry.get(href);
+          (async () => {
+            try {
+              const b = blob || await (await fetch(href)).blob();
+              const text = await b.text();
+              await saveNativeFileToDocuments(dlName, text);
+            } catch (err) {
+              if (!err || err.name !== 'AbortError') {
+                showToast('❌ Save failed: ' + ((err && err.message) || err), 'error');
+              }
+            }
+          })();
+          return;
+        }
+        return origClick.apply(this, arguments);
+      };
+    }
+
+    // 2. Polyfill navigator.share({ files }) so Folder Picker & Share Sheet open ES File Explorer / Save To
+    if (Share && !navigator._hcpNativeSharePatched) {
+      navigator._hcpNativeSharePatched = true;
+      navigator.canShare = function (data) {
+        if (!data) return false;
+        if (Array.isArray(data.files)) return data.files.length > 0;
+        return Boolean(data.text || data.url || data.title);
+      };
+      navigator.share = async function (data) {
+        if (data && Array.isArray(data.files) && data.files.length > 0) {
+          const uris = [];
+          let firstName = 'export.html';
+          for (let i = 0; i < data.files.length; i++) {
+            const f = data.files[i];
+            const safeName = cleanFileName(f.name || data.title || 'export.html');
+            if (i === 0) firstName = safeName;
+            const text = await f.text();
+            const written = await Filesystem.writeFile({
+              path: 'exports/' + safeName,
+              data: text,
+              directory: 'CACHE',
+              encoding: 'utf8',
+              recursive: true
+            });
+            uris.push(written.uri);
+          }
+          try {
+            await Share.share({
+              title: data.title || firstName,
+              files: uris,
+              dialogTitle: 'Save ' + firstName + ' to Folder'
+            });
+            return;
+          } catch (err) {
+            const m = String((err && err.message) || err || '');
+            if (/cancel/i.test(m)) {
+              const ae = new Error('Share canceled');
+              ae.name = 'AbortError';
+              throw ae;
+            }
+            throw err;
+          }
+        }
+        await Share.share({
+          title: (data && data.title) || APP_NAME,
+          text: (data && data.text) || '',
+          url: (data && data.url) || ''
+        });
+      };
+    }
+  }
+
+  /* ---------------- OTA VERSION CHECKER & SETTINGS UI ---------------- */
 
   async function detectInstalledVersion() {
     const Updater = getUpdater();
@@ -81,20 +273,6 @@
       }
     }
     throw lastErr || new Error('Could not reach update server');
-  }
-
-  function showToast(msg, type) {
-    let el = document.getElementById('hcp-ota-toast');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'hcp-ota-toast';
-      document.body.appendChild(el);
-    }
-    el.className = 'hcp-ota-toast ' + (type || 'info');
-    el.textContent = msg;
-    el.style.opacity = '1';
-    clearTimeout(el._t);
-    el._t = setTimeout(() => { el.style.opacity = '0'; }, 3800);
   }
 
   function setStatusText(msg) {
@@ -204,7 +382,6 @@
   }
 
   function injectUI() {
-    // Clean up any legacy floating button/modal if present
     const oldFab = document.getElementById('hcp-ota-fab');
     if (oldFab) oldFab.remove();
     const oldBackdrop = document.getElementById('hcp-ota-backdrop');
@@ -222,27 +399,14 @@
           pointer-events: none;
         }
         .hcp-ota-settings-card {
-          background: #14141d;
-          border: 1px solid #3b3b4a;
-          border-radius: 14px;
-          padding: 13px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-          margin-top: 4px;
+          background: #14141d; border: 1px solid #3b3b4a;
+          border-radius: 14px; padding: 13px;
+          display: flex; flex-direction: column; gap: 10px; margin-top: 4px;
         }
         .hcp-ota-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
+          display: flex; align-items: center; justify-content: space-between; gap: 10px;
         }
-        .hcp-ota-title-line {
-          display: flex;
-          align-items: center;
-          gap: 7px;
-          flex-wrap: wrap;
-        }
+        .hcp-ota-title-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
         .hcp-ota-title { font-size: 14.5px; font-weight: 800; color: #f2f2f7; }
         .hcp-ota-sub { font-size: 12.5px; color: #a1a1b5; margin-top: 3px; font-weight: 600; }
         .hcp-ota-badge {
@@ -252,8 +416,7 @@
         }
         .hcp-ota-badge.ready {
           background: rgba(34, 197, 94, 0.16);
-          border-color: rgba(34, 197, 94, 0.45);
-          color: #86efac;
+          border-color: rgba(34, 197, 94, 0.45); color: #86efac;
         }
         .hcp-ota-btn {
           border: none; background: #2563eb; color: #ffffff;
@@ -281,18 +444,14 @@
       document.head.appendChild(style);
     }
 
-    // Add subtle green update indicator dot to the top-right ⚙️ Settings button
     const settingsBtn = document.getElementById('btn-open-settings');
     if (settingsBtn && !document.getElementById('hcp-ota-gear-dot')) {
       const dot = document.createElement('span');
       dot.id = 'hcp-ota-gear-dot';
       settingsBtn.appendChild(dot);
-      settingsBtn.addEventListener('click', () => {
-        detectInstalledVersion();
-      });
+      settingsBtn.addEventListener('click', () => { detectInstalledVersion(); });
     }
 
-    // Embed the App Version + Check for Update card inside ⚙️ Settings modal
     if (!document.getElementById('hcp-ota-settings-card')) {
       const settingsBody =
         document.querySelector('#modal-settings .settings-body') ||
@@ -326,22 +485,13 @@
     }
   }
 
-  function openInSettings() {
-    const modal = document.getElementById('modal-settings');
-    if (modal) modal.classList.remove('hidden');
-    refreshUI();
-    setTimeout(() => {
-      const card = document.getElementById('hcp-ota-settings-card');
-      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'end' });
-    }, 80);
-  }
-
   async function boot() {
     const Updater = getUpdater();
     if (Updater && typeof Updater.notifyAppReady === 'function') {
       try { await Updater.notifyAppReady(); } catch (_) {}
     }
 
+    installNativeFileBridge();
     injectUI();
     await detectInstalledVersion();
 
@@ -358,11 +508,14 @@
       });
     }
 
-    // Quietly check in background 3 seconds after launch (lights green dot on ⚙️ if update exists)
     setTimeout(() => checkForUpdate(false), 3000);
   }
 
-  window.HtmlProUpdater = { check: () => checkForUpdate(true), open: openInSettings };
+  window.HtmlProUpdater = {
+    check: () => checkForUpdate(true),
+    saveFile: saveNativeFileToDocuments,
+    shareFile: shareNativeFile
+  };
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', boot);
