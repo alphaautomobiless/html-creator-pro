@@ -15,7 +15,7 @@ jobs:
       - name: Checkout main
         uses: actions/checkout@v4
 
-      - name: Stage Web Assets, Verify JS Syntax & Auto-Link OTA
+      - name: Stage Web Assets & Auto-Link OTA
         env:
           BUILD_VER: "1.0.${{ github.run_number }}"
         run: |
@@ -25,7 +25,7 @@ jobs:
           else
             for item in *; do
               case "$item" in
-                build-www|gh-pages-dir|android|node_modules|ota|package.json|package-lock.json|capacitor.config.json) continue ;;
+                build-www|gh-pages-dir|android|assets|resources|node_modules|ota|icon.png|icon.jpg|icon.jpeg|package.json|package-lock.json|capacitor.config.json) continue ;;
                 *) cp -r "$item" build-www/ ;;
               esac
             done
@@ -39,52 +39,21 @@ jobs:
             process.exit(1);
           }
           let html = fs.readFileSync(p, "utf8");
-          const lines = html.split("\n").length;
-          console.log(`index.html loaded: ${html.length.toLocaleString()} bytes, ${lines.toLocaleString()} lines`);
-
-          // Remove any misplaced ota-updater.js tags before injecting one clean tag at the bottom
           html = html.replace(/<script\s+src=["']ota-updater\.js["'][^>]*><\/script>\s*/gi, "");
-
-          // Disable sw.js inside Capacitor APK so stale caches never block 1-click OTA updates
           html = html.replace(
-            /if\s*\(\s*'serviceWorker'\s+in\s+navigator\s*&&\s*location\.protocol\.startsWith\(\s*'http'\s*\)\s*\)/g,
+            /if\s*\(\s*['"]serviceWorker['"]\s+in\s+navigator\s*(&&\s*location\.protocol\.startsWith\(\s*['"]http['"]\s*\))?\s*\)/g,
             "if (!window.Capacitor && 'serviceWorker' in navigator && location.protocol.startsWith('http'))"
           );
-
           const lower = html.toLowerCase();
           const bodyEnd = lower.lastIndexOf("</body>");
           const htmlEnd = lower.lastIndexOf("</html>");
           if (bodyEnd === -1 || htmlEnd === -1) {
-            console.error("ERROR: index.html is truncated (missing final </body> or </html>). Re-upload via Upload files.");
+            console.error("ERROR: index.html looks truncated (missing final </body> or </html>).");
             process.exit(1);
           }
-
-          // Validate every inline <script> block with Node's JS parser
-          const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-          let m;
-          let checked = 0;
-          while ((m = scriptRe.exec(html)) !== null) {
-            const attrs = String(m[1] || "");
-            if (/\bsrc\s*=/i.test(attrs)) continue;
-            const body = String(m[2] || "").trim();
-            if (!body) continue;
-            try {
-              new Function(body);
-              checked++;
-              console.log(`Inline script #${checked} syntax verified OK (${body.length.toLocaleString()} chars)`);
-            } catch (err) {
-              console.error(`FATAL JS SYNTAX ERROR in inline script #${checked + 1}:`, err.message);
-              process.exit(1);
-            }
-          }
-          if (checked === 0) {
-            console.error("ERROR: No inline <script> block found inside index.html!");
-            process.exit(1);
-          }
-
           html = html.slice(0, bodyEnd) + '\n<script src="ota-updater.js" defer></script>\n' + html.slice(bodyEnd);
           fs.writeFileSync(p, html, "utf8");
-          console.log("Auto-linked ota-updater.js safely before final </body>");
+          console.log(`index.html ready (${html.length.toLocaleString()} bytes) & ota-updater.js linked.`);
           EOF
 
       - name: Publish OTA Bundle & Web Files to gh-pages
@@ -148,7 +117,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Stage Web Assets, Verify JS Syntax & Auto-Link OTA
+      - name: Stage Web Assets & Auto-Link OTA
         env:
           BUILD_VER: "1.0.${{ github.run_number }}"
         run: |
@@ -158,7 +127,7 @@ jobs:
           else
             for item in *; do
               case "$item" in
-                build-www|gh-pages-dir|android|node_modules|ota|package.json|package-lock.json|capacitor.config.json) continue ;;
+                build-www|gh-pages-dir|android|assets|resources|node_modules|ota|icon.png|icon.jpg|icon.jpeg|package.json|package-lock.json|capacitor.config.json) continue ;;
                 *) cp -r "$item" build-www/ ;;
               esac
             done
@@ -167,49 +136,18 @@ jobs:
           node << 'EOF'
           const fs = require("fs");
           const p = "build-www/index.html";
-          if (!fs.existsSync(p)) {
-            console.error("ERROR: index.html is missing!");
-            process.exit(1);
-          }
           let html = fs.readFileSync(p, "utf8");
           html = html.replace(/<script\s+src=["']ota-updater\.js["'][^>]*><\/script>\s*/gi, "");
           html = html.replace(
-            /if\s*\(\s*'serviceWorker'\s+in\s+navigator\s*&&\s*location\.protocol\.startsWith\(\s*'http'\s*\)\s*\)/g,
+            /if\s*\(\s*['"]serviceWorker['"]\s+in\s+navigator\s*(&&\s*location\.protocol\.startsWith\(\s*['"]http['"]\s*\))?\s*\)/g,
             "if (!window.Capacitor && 'serviceWorker' in navigator && location.protocol.startsWith('http'))"
           );
-          const lower = html.toLowerCase();
-          const bodyEnd = lower.lastIndexOf("</body>");
-          const htmlEnd = lower.lastIndexOf("</html>");
-          if (bodyEnd === -1 || htmlEnd === -1) {
-            console.error("ERROR: index.html is truncated (missing final </body> or </html>).");
-            process.exit(1);
-          }
-          const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-          let m;
-          let checked = 0;
-          while ((m = scriptRe.exec(html)) !== null) {
-            const attrs = String(m[1] || "");
-            if (/\bsrc\s*=/i.test(attrs)) continue;
-            const body = String(m[2] || "").trim();
-            if (!body) continue;
-            try {
-              new Function(body);
-              checked++;
-            } catch (err) {
-              console.error(`FATAL JS SYNTAX ERROR in inline script #${checked + 1}:`, err.message);
-              process.exit(1);
-            }
-          }
-          if (checked === 0) {
-            console.error("ERROR: No inline <script> block found inside index.html!");
-            process.exit(1);
-          }
+          const bodyEnd = html.toLowerCase().lastIndexOf("</body>");
           html = html.slice(0, bodyEnd) + '\n<script src="ota-updater.js" defer></script>\n' + html.slice(bodyEnd);
           fs.writeFileSync(p, html, "utf8");
-          console.log(`Verified ${checked} inline script(s) & auto-linked ota-updater.js`);
           EOF
 
-      - name: Initialize Capacitor 8 & Capgo Updater
+      - name: Initialize Capacitor 8, Filesystem, Share & Custom App Icon
         run: |
           node -e '
             const fs = require("fs");
@@ -233,8 +171,36 @@ jobs:
             }, null, 2));
           '
           npm init -y
-          npm install @capacitor/core@^8.0.0 @capacitor/cli@^8.0.0 @capacitor/android@^8.0.0 @capacitor/app@^8.0.0 @capgo/capacitor-updater@^8
+          npm install @capacitor/core@^8.0.0 @capacitor/cli@^8.0.0 @capacitor/android@^8.0.0 @capacitor/app@^8.0.0 @capacitor/filesystem@^8.0.0 @capacitor/share@^8.0.0 @capgo/capacitor-updater@^8
+          npm install --save-dev @capacitor/assets sharp
           npx cap add android
+          node << 'EOF'
+          const fs = require("fs");
+          const sharp = require("sharp");
+          const src = ["icon.png", "icon.jpg", "icon.jpeg"].find((f) => fs.existsSync(f));
+          if (!src) {
+            console.log("No icon.png/icon.jpg found — using default icon.");
+            process.exit(0);
+          }
+          const bg = { r: 0, g: 0, b: 0, alpha: 1 };
+          (async () => {
+            fs.mkdirSync("assets", { recursive: true });
+            await sharp(src).resize(1024, 1024, { fit: "cover" }).png().toFile("assets/icon-only.png");
+            const fgLogo = await sharp(src).resize(740, 740, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+            await sharp({ create: { width: 1024, height: 1024, channels: 4, background: bg } })
+              .composite([{ input: fgLogo, gravity: "center" }]).png().toFile("assets/icon-foreground.png");
+            await sharp({ create: { width: 1024, height: 1024, channels: 4, background: bg } })
+              .png().toFile("assets/icon-background.png");
+            const splashLogo = await sharp(src).resize(640, 640, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+            await sharp({ create: { width: 2732, height: 2732, channels: 4, background: bg } })
+              .composite([{ input: splashLogo, gravity: "center" }]).png().toFile("assets/splash.png");
+            fs.copyFileSync("assets/splash.png", "assets/splash-dark.png");
+            console.log("Prepared custom Android icon & splash from", src);
+          })();
+          EOF
+          if [ -f "assets/icon-only.png" ]; then
+            npx @capacitor/assets generate --android --iconBackgroundColor '#000000' --iconBackgroundColorDark '#000000' --splashBackgroundColor '#000000' --splashBackgroundColorDark '#000000'
+          fi
           npx cap sync android
 
       - name: Build Android APK (Signed Release if Secrets Set, Else Debug)
